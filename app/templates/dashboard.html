@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>etcd NOSPACE 恢复控制台</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#e2e8f0;
+          --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+          --info:#38bdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", "PingFang SC",
+         "Microsoft YaHei", sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:20px; margin:0; }
+  main { padding:24px 28px; max-width:1180px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--line);
+          border-radius:12px; padding:18px 20px; margin-bottom:20px; }
+  .card h2 { margin:0 0 14px; font-size:15px; color:var(--muted);
+             text-transform:uppercase; letter-spacing:.08em; }
+  .badge { display:inline-block; padding:3px 10px; border-radius:999px;
+           font-size:13px; font-weight:600; }
+  .badge.healthy { background:rgba(34,197,94,.15); color:var(--ok); }
+  .badge.alarm   { background:rgba(239,68,68,.18); color:var(--err); }
+  .badge.degraded{ background:rgba(245,158,11,.18); color:var(--warn); }
+  .badge.down    { background:rgba(239,68,68,.25); color:var(--err); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  tr:last-child td { border-bottom:none; }
+  .bar { position:relative; height:10px; background:#0b1220; border-radius:6px;
+         overflow:hidden; min-width:140px; }
+  .bar > i { display:block; height:100%; border-radius:6px; }
+  .bar > i.ok { background:var(--ok); }
+  .bar > i.warn { background:var(--warn); }
+  .bar > i.err { background:var(--err); }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace;
+          font-size:12.5px; color:var(--muted); }
+  .pill { padding:2px 8px; border-radius:6px; font-size:12px; }
+  .pill.ok { background:rgba(34,197,94,.15); color:var(--ok); }
+  .pill.off { background:rgba(148,163,184,.15); color:var(--muted); }
+  .pill.err { background:rgba(239,68,68,.18); color:var(--err); }
+  button { background:var(--info); color:#082f49; border:0; border-radius:8px;
+           padding:11px 26px; font-size:15px; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.secondary { background:#475569; color:var(--txt); }
+  .steps { max-height:380px; overflow:auto; margin:0; padding:0; list-style:none; }
+  .steps li { padding:8px 4px; border-bottom:1px solid var(--line);
+              font-size:13.5px; display:flex; gap:10px; }
+  .steps .t { color:var(--muted); font-family:monospace; font-size:12px;
+              min-width:64px; padding-top:1px; }
+  .lv-ok { color:var(--ok); } .lv-error { color:var(--err); }
+  .lv-warn { color:var(--warn); } .lv-info { color:var(--info); }
+  .detail { color:var(--muted); display:block; font-size:12.5px; margin-top:2px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
+  .summary { font-size:14.5px; line-height:1.6; }
+  code { background:#0b1220; padding:2px 6px; border-radius:5px;
+         font-size:12.5px; color:#7dd3fc; }
+  .muted { color:var(--muted); font-size:13px; }
+  .stuck { border-left:3px solid var(--err); padding-left:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>etcd NOSPACE 恢复控制台</h1>
+  <span id="health" class="badge">加载中…</span>
+  <span class="muted" style="margin-left:auto">自动刷新 3s · 配额
+    <span class="mono" id="quota"></span> 字节
+  </span>
+</header>
+<main>
+
+  <section class="card">
+    <h2>集群总览</h2>
+    <div id="overview" class="summary muted">加载中…</div>
+  </section>
+
+  <section class="card">
+    <h2>成员实测库大小（逐成员直连测量）</h2>
+    <table>
+      <thead><tr>
+        <th>成员</th><th>状态</th><th>dbSize（字节）</th><th>占配额</th>
+        <th>角色 / 版本</th><th>revision</th>
+      </tr></thead>
+      <tbody id="members"><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
+    </table>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>恢复操作</h2>
+      <div id="recSummary" class="summary muted">尚未执行恢复。</div>
+      <div id="stuckBox" style="margin-top:10px"></div>
+      <p style="margin:16px 0 6px">
+        <button id="btnRecover" onclick="startRecovery()">启动恢复 / 重试</button>
+      </p>
+      <p class="muted" style="margin:0">
+        流程：压缩历史修订 → 逐成员碎片整理（保留全部现有键值）→
+        校验库大小 → 解除告警 → 写入探针并读回确认。
+      </p>
+      <p class="muted" style="margin:8px 0 0">触发真实告警样例：
+        <code>python3 scripts/seed_nospace.py</code>（Docker 内：
+        <code>docker compose run --rm seeder</code>）</p>
+    </section>
+
+    <section class="card">
+      <h2>执行步骤</h2>
+      <ul id="steps" class="steps"><li class="muted">等待执行…</li></ul>
+    </section>
+  </div>
+
+</main>
+
+<script>
+const QUOTA = {{ quota_bytes }};
+function fmt(n){ return n == null ? "-" : n.toLocaleString("en-US"); }
+function pct(size){ return QUOTA > 0 ? Math.min(100, size * 100 / QUOTA) : 0; }
+function barClass(p){ return p >= 100 ? "err" : p >= 80 ? "warn" : "ok"; }
+
+async function fetchState(){
+  let s;
+  try { s = await (await fetch("/api/state")).json(); }
+  catch(e){ document.getElementById("overview").textContent = "页面后端不可达：" + e; return; }
+
+  const healthText = {healthy:"健康", alarm:"NOSPACE 告警中",
+                      degraded:"部分成员失联", down:"集群不可达"};
+  const h = document.getElementById("health");
+  h.textContent = healthText[s.health] || s.health;
+  h.className = "badge " + s.health;
+  document.getElementById("quota").textContent = fmt(s.quota_bytes);
+
+  document.getElementById("overview").innerHTML =
+    `端点：<span class="mono">${s.endpoints.join(", ")}</span><br>` +
+    `NOSPACE 告警：<b style="color:${s.nospace ? "var(--err)" : "var(--ok)"}">` +
+    `${s.nospace ? "存在（写入被拒绝）" : "无"}</b>` +
+    ` · 超配额成员：${s.over_quota_members.join("、") || "无"}` +
+    ` · 失联成员：${s.unreachable_members.join("、") || "无"}` +
+    (s.cluster_error ? `<br><span style="color:var(--err)">${s.cluster_error}</span>` : "");
+
+  const tb = document.getElementById("members");
+  if (!s.members.length) {
+    tb.innerHTML = '<tr><td colspan="6" class="muted">无成员数据</td></tr>';
+  } else {
+    tb.innerHTML = s.members.map(m => {
+      if (!m.reachable) {
+        return `<tr><td>${m.name}</td>
+          <td><span class="pill err">失联</span></td>
+          <td colspan="3" class="mono">${m.error || "不可达"}</td><td>-</td></tr>`;
+      }
+      const p = pct(m.db_size);
+      return `<tr>
+        <td>${m.name}<div class="mono">${m.member_id}</div></td>
+        <td><span class="pill ${p >= 100 ? "err" : "ok"}">` +
+          (p >= 100 ? "超配额" : "正常") + `</span></td>
+        <td class="mono">${fmt(m.db_size)}</td>
+        <td><div class="bar"><i class="${barClass(p)}" style="width:${p}%"></i></div>
+            <span class="mono">${p.toFixed(1)}%</span></td>
+        <td>${m.is_leader ? "leader" : "follower"} · ${m.version}</td>
+        <td class="mono">${m.revision}</td></tr>`;
+    }).join("");
+  }
+
+  const r = s.recovery || {};
+  const stateText = {idle:"尚未执行", running:"执行中…", recovered:"恢复成功",
+                     blocked:"已阻断（告警保留）", failed:"失败"};
+  const colorMap = {recovered:"var(--ok)", blocked:"var(--warn)",
+                    failed:"var(--err)"};
+  document.getElementById("recSummary").innerHTML =
+    `<b style="color:${colorMap[r.state] || "var(--txt)"}">` +
+    (stateText[r.state] || r.state) + `</b><br>` +
+    (r.summary || "") +
+    (r.probe_key ? `<br>探针 <span class="mono">${r.probe_key}</span>` +
+      ` 读回校验：<b style="color:${r.probe_readback_ok ? "var(--ok)" : "var(--err)"}">` +
+      `${r.probe_readback_ok ? "通过" : "未通过"}</b>` : "") +
+    (r.keys_before >= 0 ? `<br>键数量：${fmt(r.keys_before)} → ${fmt(r.keys_after)}` : "");
+
+  const stuckBox = document.getElementById("stuckBox");
+  stuckBox.innerHTML = (r.stuck_members || []).map(x =>
+    `<div class="stuck">卡在成员 <b>${x.name}</b>：${x.reason}` +
+    `<span class="detail mono">${x.detail || ""}</span></div>`).join("");
+
+  const ul = document.getElementById("steps");
+  ul.innerHTML = (r.steps || []).length
+    ? r.steps.map(st => `<li><span class="t">${st.at}</span>
+        <div><span class="lv-${st.level}">●</span> <b>${st.title}</b>
+        ${st.detail ? `<span class="detail">${st.detail}</span>` : ""}</div></li>`).join("")
+    : '<li class="muted">等待执行…</li>';
+
+  document.getElementById("btnRecover").disabled = (r.state === "running");
+  document.getElementById("btnRecover").textContent =
+    r.state === "running" ? "恢复执行中…" : "启动恢复 / 重试";
+}
+
+async function startRecovery(){
+  const btn = document.getElementById("btnRecover");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("/api/recover", {method:"POST"});
+    const data = await resp.json();
+    if (!data.accepted) alert(data.message);
+  } catch(e) { alert("请求失败：" + e); }
+  setTimeout(fetchState, 600);
+}
+
+fetchState();
+setInterval(fetchState, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.venv/
+.local-data/
+.local-logs/
+tools/
+__pycache__/
+*.pyc
+*.pid
+.pytest_cache/

@@ -1,0 +1,101 @@
+# Three-member etcd cluster with a deliberately small 8 MiB backend quota so
+# the bundled seed sample can trigger a genuine NOSPACE alarm quickly.
+name: nospace-demo
+
+x-etcd-common: &etcd-common
+  image: quay.io/coreos/etcd:v3.5.21
+  environment:
+    ETCD_QUOTA_BACKEND_BYTES: "8388608"
+    ETCD_AUTO_COMPACTION_MODE: periodic
+    ETCD_AUTO_COMPACTION_RETENTION: "0"
+    ETCDCTL_API: "3"
+  healthcheck:
+    test: ["CMD", "etcdctl", "endpoint", "health"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+services:
+  etcd-1:
+    <<: *etcd-common
+    command:
+      - etcd
+      - --name=etcd-1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-1:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=nospace-demo
+      - --quota-backend-bytes=8388608
+      - --auto-compaction-mode=periodic
+      - --auto-compaction-retention=0
+    ports: ["2379:2379"]
+    volumes: [etcd-data-1:/etcd-data]
+
+  etcd-2:
+    <<: *etcd-common
+    command:
+      - etcd
+      - --name=etcd-2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-2:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=nospace-demo
+      - --quota-backend-bytes=8388608
+      - --auto-compaction-mode=periodic
+      - --auto-compaction-retention=0
+    ports: ["2381:2379"]
+    volumes: [etcd-data-2:/etcd-data]
+
+  etcd-3:
+    <<: *etcd-common
+    command:
+      - etcd
+      - --name=etcd-3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-3:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=nospace-demo
+      - --quota-backend-bytes=8388608
+      - --auto-compaction-mode=periodic
+      - --auto-compaction-retention=0
+    ports: ["2383:2379"]
+    volumes: [etcd-data-3:/etcd-data]
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    environment:
+      ETCD_ENDPOINTS: http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379
+      ETCD_QUOTA_BYTES: "8388608"
+      WEB_PORT: "5000"
+    ports: ["5000:5000"]
+    depends_on: [etcd-1, etcd-2, etcd-3]
+
+  # One-shot sample that fills the backend until the real NOSPACE alarm fires.
+  seeder:
+    profiles: ["seed"]
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    command: ["python", "scripts/seed_nospace.py"]
+    environment:
+      ETCD_ENDPOINTS: http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379
+    depends_on: [etcd-1, etcd-2, etcd-3]
+
+volumes:
+  etcd-data-1:
+  etcd-data-2:
+  etcd-data-3:
